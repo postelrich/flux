@@ -74,7 +74,44 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+## Streaming Joins
+
+Use `join(...)` with an anchor model when a function needs to combine streams
+that have different keys. For example, option Greeks can be anchored on an
+option quote and join to the latest underlying quote:
+
+```python
+@flux.register(anchor=OptionQuote)
+def calculate_greeks(
+    option_symbol: Annotated[str, OptionQuote.f.option_symbol],
+    option_price: Annotated[Decimal, OptionQuote.f.price],
+    underlying_price: Annotated[
+        Decimal,
+        join(
+            UnderlyingQuote.f.price,
+            left=OptionQuote.f.underlying_symbol,
+            right=UnderlyingQuote.f.symbol,
+        ),
+    ],
+) -> Greeks:
+    ...
+```
+
+When an `OptionQuote` updates, Flux recalculates that option. When an
+`UnderlyingQuote` updates, Flux recalculates every cached option whose
+`underlying_symbol` matches the underlying quote's `symbol`.
+
 ## Development
+
+Run the live Coinbase ticker example with:
+
+```bash
+python examples/coinbase_ticker.py BTC-USD ETH-USD --max-tickers 10
+```
+
+The example uses Coinbase Exchange's public WebSocket ticker feed and does not
+require API credentials. It configures Flux with `cache_key=lambda model:
+model.product_id`, so cached values for `BTC-USD` and `ETH-USD` stay isolated.
 
 Run the tests with:
 

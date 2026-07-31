@@ -1,4 +1,12 @@
-from flux.engine import AsyncFlux, CycleError, FieldRef, Flux, FluxModel
+from flux.engine import (
+    AsyncFlux,
+    CycleError,
+    FieldRef,
+    Flux,
+    FluxModel,
+    JoinedFieldRef,
+    join,
+)
 
 __all__ = [
     "AsyncFlux",
@@ -6,4 +14,6 @@ __all__ = [
     "FieldRef",
     "Flux",
     "FluxModel",
+    "JoinedFieldRef",
+    "join",
 ]
