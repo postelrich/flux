@@ -1,3 +1,5 @@
+"""A dependency-driven calculation engine for Pydantic models."""
+
 from __future__ import annotations
 
 from collections import defaultdict, deque
@@ -24,6 +26,8 @@ CacheKeyFunc = Callable[[BaseModel], CacheKey]
 
 
 class CycleError(ValueError):
+    """Raised when registering a function would introduce a dependency cycle."""
+
     pass
 
 
@@ -32,35 +36,58 @@ _MISSING = object()
 
 @dataclass(frozen=True)
 class FieldRef:
+    """A reference to a named field on a Pydantic model type.
+
+    Instances are exposed through :attr:`FluxModel.f` and are used as metadata
+    in ``Annotated`` function parameters.
+    """
+
     model_type: type[BaseModel]
     name: str
 
     @property
     def annotation(self) -> Any:
+        """Return the Pydantic annotation declared for this field."""
         return self.model_type.model_fields[self.name].annotation
 
     def __repr__(self) -> str:
+        """Return a compact, human-readable representation of the reference."""
         return f"{self.model_type.__name__}.f.{self.name}"
 
 
 @dataclass(frozen=True)
 class JoinedFieldRef:
+    """A field reference resolved by joining a source model to an anchor model."""
+
     source: FieldRef
     left: FieldRef
     right: FieldRef
 
 
 def join(source: FieldRef, *, left: FieldRef, right: FieldRef) -> JoinedFieldRef:
+    """Create a reference to ``source`` resolved through an equality join.
+
+    ``left`` belongs to the anchor model and ``right`` belongs to the source
+    model. Their values are matched to locate the source model whose ``source``
+    field is supplied to a registered function.
+    """
     if source.model_type is not right.model_type:
         raise TypeError("join source and right fields must belong to the same model")
     return JoinedFieldRef(source=source, left=left, right=right)
 
 
 class FluxModel(BaseModel):
+    """Base model that exposes field references through the class attribute ``f``.
+
+    For example, ``Order.f.price`` can be used in an ``Annotated`` parameter to
+    declare a dependency on the ``price`` field of ``Order``.
+    """
+
     f: ClassVar[SimpleNamespace]
 
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        """Populate ``f`` with :class:`FieldRef` instances after model creation."""
         super().__pydantic_init_subclass__(**kwargs)
         cls.f = SimpleNamespace(
             **{name: FieldRef(cls, name) for name in cls.model_fields}
@@ -82,7 +109,15 @@ class _Node:
 
 
 class _FluxBase:
+    """Shared registration, cache, and dependency-graph behavior for Flux engines."""
+
     def __init__(self, cache_key: CacheKeyFunc | None = None) -> None:
+        """Initialize an engine.
+
+        Args:
+            cache_key: Optional function that groups model updates into isolated
+                caches. Without one, all updates share a single cache.
+        """
         self.adj: defaultdict[FieldRef, list[_Node]] = defaultdict(list)
         self.graph = nx.DiGraph()
         self.cache_key = cache_key
@@ -101,6 +136,12 @@ class _FluxBase:
         *,
         anchor: type[BaseModel] | None = None,
     ) -> _FuncT | Callable[[_FuncT], _FuncT]:
+        """Register a dependency function, optionally as a decorator.
+
+        Function parameters must use ``Annotated`` metadata containing a field
+        reference. A function may specify an anchor model when it uses joins.
+        The function must return a Pydantic model type.
+        """
         if func is None:
             return lambda wrapped: self._register(wrapped, anchor=anchor)
         return self._register(func, anchor=anchor)
@@ -359,7 +400,15 @@ class _FluxBase:
 
 
 class Flux(_FluxBase):
+    """Synchronously process model updates through registered dependencies."""
+
     def process_update(self, update: BaseModel) -> list[BaseModel]:
+        """Store an update and return all downstream models it produces.
+
+        Raises:
+            TypeError: If a registered function returns an awaitable. Use
+                :class:`AsyncFlux` for async dependency functions.
+        """
         results: list[BaseModel] = []
         cache_key, refs = self._store(update)
         queue = deque((cache_key, field_ref) for field_ref in refs)
@@ -391,7 +440,14 @@ class Flux(_FluxBase):
 
 
 class AsyncFlux(_FluxBase):
+    """Asynchronously process model updates through registered dependencies."""
+
     async def process_update(self, update: BaseModel) -> list[BaseModel]:
+        """Store an update and return all resulting downstream models.
+
+        Registered functions may be synchronous or asynchronous; awaitable
+        results are awaited before their output models are propagated.
+        """
         results: list[BaseModel] = []
         cache_key, refs = self._store(update)
         queue = deque((cache_key, field_ref) for field_ref in refs)

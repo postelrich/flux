@@ -1,3 +1,5 @@
+"""Public API for the Flux dependency-driven calculation engine."""
+
 from flux.engine import (
     AsyncFlux,
     CycleError,
