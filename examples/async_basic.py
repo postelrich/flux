@@ -21,7 +21,7 @@ flux = AsyncFlux()
 
 
 @flux.register
-async def bar(y: Annotated[int, Result.f.y]) -> Incremented:
+async def bar(y: Annotated[int, Result.y]) -> Incremented:
     await asyncio.sleep(0)
     return Incremented(value=y + 1)
 

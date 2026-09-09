@@ -16,7 +16,7 @@ def test_process_update_triggers_downstream_function() -> None:
     flux = Flux()
 
     @flux.register
-    def increment(y: Annotated[int, Result.f.y]) -> Incremented:
+    def increment(y: Annotated[int, Result.y]) -> Incremented:
         return Incremented(value=y + 1)
 
     assert flux.process_update(Result(y=1)) == [Incremented(value=2)]
@@ -35,7 +35,7 @@ def test_multi_model_inputs_wait_until_all_values_are_cached() -> None:
     flux = Flux()
 
     @flux.register
-    def combine(a_y: Annotated[int, A.f.y], b_y: Annotated[int, B.f.y]) -> Combined:
+    def combine(a_y: Annotated[int, A.y], b_y: Annotated[int, B.y]) -> Combined:
         return Combined(total=a_y + b_y)
 
     assert flux.process_update(A(y=2)) == []
@@ -59,9 +59,9 @@ def test_cache_key_keeps_multi_input_streams_isolated() -> None:
 
     @flux.register
     def notional(
-        symbol: Annotated[str, Price.f.symbol],
-        price: Annotated[int, Price.f.value],
-        size: Annotated[int, Size.f.value],
+        symbol: Annotated[str, Price.symbol],
+        price: Annotated[int, Price.value],
+        size: Annotated[int, Size.value],
     ) -> Notional:
         return Notional(symbol=symbol, value=price * size)
 
@@ -89,9 +89,9 @@ def test_unkeyed_cache_uses_latest_values_across_streams() -> None:
 
     @flux.register
     def notional(
-        symbol: Annotated[str, Price.f.symbol],
-        price: Annotated[int, Price.f.value],
-        size: Annotated[int, Size.f.value],
+        symbol: Annotated[str, Price.symbol],
+        price: Annotated[int, Price.value],
+        size: Annotated[int, Size.value],
     ) -> Notional:
         return Notional(symbol=symbol, value=price * size)
 
@@ -127,15 +127,15 @@ def test_join_recalculates_anchor_on_either_side_of_streaming_join() -> None:
 
     @flux.register(anchor=OptionQuote)
     def calculate_greeks(
-        option_symbol: Annotated[str, OptionQuote.f.option_symbol],
-        underlying_symbol: Annotated[str, OptionQuote.f.underlying_symbol],
-        option_price: Annotated[int, OptionQuote.f.option_price],
+        option_symbol: Annotated[str, OptionQuote.option_symbol],
+        underlying_symbol: Annotated[str, OptionQuote.underlying_symbol],
+        option_price: Annotated[int, OptionQuote.option_price],
         underlying_price: Annotated[
             int,
             join(
-                UnderlyingQuote.f.underlying_price,
-                left=OptionQuote.f.underlying_symbol,
-                right=UnderlyingQuote.f.symbol,
+                UnderlyingQuote.underlying_price,
+                left=OptionQuote.underlying_symbol,
+                right=UnderlyingQuote.symbol,
             ),
         ],
     ) -> Greeks:
@@ -196,7 +196,7 @@ def test_register_requires_pydantic_model_return_type() -> None:
     with pytest.raises(TypeError, match="must return a Pydantic model"):
 
         @flux.register
-        def invalid(y: Annotated[int, Result.f.y]) -> int:
+        def invalid(y: Annotated[int, Result.y]) -> int:
             return y
 
 
@@ -209,7 +209,7 @@ def test_register_rejects_direct_dependency_cycle() -> None:
     with pytest.raises(CycleError, match="depends on itself"):
 
         @flux.register
-        def invalid(y: Annotated[int, Result.f.y]) -> Result:
+        def invalid(y: Annotated[int, Result.y]) -> Result:
             return Result(y=y)
 
 
@@ -223,13 +223,13 @@ def test_register_rejects_indirect_dependency_cycle() -> None:
     flux = Flux()
 
     @flux.register
-    def a_to_b(x: Annotated[int, A.f.x]) -> B:
+    def a_to_b(x: Annotated[int, A.x]) -> B:
         return B(y=x + 1)
 
     with pytest.raises(CycleError, match="dependency cycle"):
 
         @flux.register
-        def b_to_a(y: Annotated[int, B.f.y]) -> A:
+        def b_to_a(y: Annotated[int, B.y]) -> A:
             return A(x=y + 1)
 
 
@@ -244,7 +244,7 @@ def test_async_flux_process_update_awaits_downstream_function() -> None:
         flux = AsyncFlux()
 
         @flux.register
-        async def increment(y: Annotated[int, Result.f.y]) -> Incremented:
+        async def increment(y: Annotated[int, Result.y]) -> Incremented:
             await asyncio.sleep(0)
             return Incremented(value=y + 1)
 
@@ -268,8 +268,8 @@ def test_async_flux_waits_for_multi_model_inputs_across_updates() -> None:
 
         @flux.register
         async def combine(
-            a_y: Annotated[int, A.f.y],
-            b_y: Annotated[int, B.f.y],
+            a_y: Annotated[int, A.y],
+            b_y: Annotated[int, B.y],
         ) -> Combined:
             await asyncio.sleep(0)
             return Combined(total=a_y + b_y)
@@ -291,7 +291,7 @@ def test_async_flux_accepts_sync_downstream_function() -> None:
         flux = AsyncFlux()
 
         @flux.register
-        def increment(y: Annotated[int, Result.f.y]) -> Incremented:
+        def increment(y: Annotated[int, Result.y]) -> Incremented:
             return Incremented(value=y + 1)
 
         assert await flux.process_update(Result(y=1)) == [Incremented(value=2)]
@@ -309,7 +309,7 @@ def test_sync_flux_rejects_async_downstream_function() -> None:
     flux = Flux()
 
     @flux.register
-    async def increment(y: Annotated[int, Result.f.y]) -> Incremented:
+    async def increment(y: Annotated[int, Result.y]) -> Incremented:
         return Incremented(value=y + 1)
 
     with pytest.raises(TypeError, match="use AsyncFlux"):

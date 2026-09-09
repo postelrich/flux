@@ -19,7 +19,7 @@ flux = Flux()
 
 
 @flux.register
-def bar(y: Annotated[int, Result.f.y]) -> Incremented:
+def bar(y: Annotated[int, Result.y]) -> Incremented:
     return Incremented(value=y + 1)
 
 

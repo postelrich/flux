@@ -69,10 +69,10 @@ flux = AsyncFlux(cache_key=model_product_id)
 
 @flux.register
 def calculate_spread(
-    product_id: Annotated[str, CoinbaseTicker.f.product_id],
-    price: Annotated[Decimal, CoinbaseTicker.f.price],
-    best_bid: Annotated[Decimal, CoinbaseTicker.f.best_bid],
-    best_ask: Annotated[Decimal, CoinbaseTicker.f.best_ask],
+    product_id: Annotated[str, CoinbaseTicker.product_id],
+    price: Annotated[Decimal, CoinbaseTicker.price],
+    best_bid: Annotated[Decimal, CoinbaseTicker.best_bid],
+    best_ask: Annotated[Decimal, CoinbaseTicker.best_ask],
 ) -> MarketSpread:
     spread = best_ask - best_bid
     return MarketSpread(
@@ -85,11 +85,11 @@ def calculate_spread(
 
 @flux.register
 def calculate_trade_notional(
-    product_id: Annotated[str, CoinbaseTicker.f.product_id],
-    side: Annotated[str, CoinbaseTicker.f.side],
-    price: Annotated[Decimal, CoinbaseTicker.f.price],
-    last_size: Annotated[Decimal, CoinbaseTicker.f.last_size],
-    time: Annotated[datetime, CoinbaseTicker.f.time],
+    product_id: Annotated[str, CoinbaseTicker.product_id],
+    side: Annotated[str, CoinbaseTicker.side],
+    price: Annotated[Decimal, CoinbaseTicker.price],
+    last_size: Annotated[Decimal, CoinbaseTicker.last_size],
+    time: Annotated[datetime, CoinbaseTicker.time],
 ) -> TradeNotional:
     return TradeNotional(
         product_id=product_id,
@@ -103,8 +103,8 @@ def calculate_trade_notional(
 
 @flux.register
 def flag_large_trade(
-    product_id: Annotated[str, TradeNotional.f.product_id],
-    notional: Annotated[Decimal, TradeNotional.f.notional],
+    product_id: Annotated[str, TradeNotional.product_id],
+    notional: Annotated[Decimal, TradeNotional.notional],
 ) -> LargeTradeSignal:
     return LargeTradeSignal(
         product_id=product_id,

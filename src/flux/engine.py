@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from collections.abc import Callable, Hashable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from inspect import Parameter, Signature, isawaitable, signature
 from types import SimpleNamespace
@@ -38,7 +39,7 @@ _MISSING = object()
 class FieldRef:
     """A reference to a named field on a Pydantic model type.
 
-    Instances are exposed through :attr:`FluxModel.f` and are used as metadata
+    Instances are exposed as class attributes on :class:`FluxModel` and used as metadata
     in ``Annotated`` function parameters.
     """
 
@@ -52,7 +53,7 @@ class FieldRef:
 
     def __repr__(self) -> str:
         """Return a compact, human-readable representation of the reference."""
-        return f"{self.model_type.__name__}.f.{self.name}"
+        return f"{self.model_type.__name__}.{self.name}"
 
 
 @dataclass(frozen=True)
@@ -76,11 +77,43 @@ def join(source: FieldRef, *, left: FieldRef, right: FieldRef) -> JoinedFieldRef
     return JoinedFieldRef(source=source, left=left, right=right)
 
 
-class FluxModel(BaseModel):
-    """Base model that exposes field references through the class attribute ``f``.
+_constructing_bases: ContextVar[frozenset[type]] = ContextVar(
+    "_constructing_bases", default=frozenset()
+)
 
-    For example, ``Order.f.price`` can be used in an ``Annotated`` parameter to
-    declare a dependency on the ``price`` field of ``Order``.
+
+class _FluxModelMeta(type(BaseModel)):
+    def __new__(
+        mcs, name: str, bases: tuple[type, ...], namespace: dict, **kwargs: Any
+    ):
+        # Pydantic probes base attributes while collecting inherited fields.
+        # Hide synthetic references during those probes so they cannot become
+        # defaults or produce spurious field-shadowing warnings.
+        token = _constructing_bases.set(
+            _constructing_bases.get()
+            | {ancestor for base in bases for ancestor in base.__mro__}
+        )
+        try:
+            return super().__new__(mcs, name, bases, namespace, **kwargs)
+        finally:
+            _constructing_bases.reset(token)
+
+    def __getattr__(cls, name: str) -> Any:
+        # Only use this class's references, installed after field collection.
+        # Inheriting the parent's namespace here would change field defaults.
+        refs = cls.__dict__.get("f")
+        if cls not in _constructing_bases.get() and isinstance(refs, SimpleNamespace):
+            if name in vars(refs):
+                return vars(refs)[name]
+        return super().__getattr__(name)
+
+
+class FluxModel(BaseModel, metaclass=_FluxModelMeta):
+    """Base model exposing field references directly on the model class.
+
+    ``Order.price`` declares a dependency in ``Annotated[float, Order.price]``;
+    ``order.price`` still returns the instance value. ``Order.f.price`` remains
+    available for compatibility and fields that collide with class attributes.
     """
 
     f: ClassVar[SimpleNamespace]
@@ -189,7 +222,7 @@ class _FluxBase:
         if field_ref is None:
             raise TypeError(
                 f"{func.__name__}.{param.name} must be annotated as "
-                "Annotated[<field type>, SomeModel.f.some_field] or a join(...)"
+                "Annotated[<field type>, SomeModel.some_field] or a join(...)"
             )
         return _Input(name=param.name, ref=field_ref)
 

@@ -23,6 +23,8 @@ dev = [
     "websockets>=13; python_version >= '3.11'",
 ]
 examples = [
+    "numpy>=1.24",
+    "numba>=0.59",
     "websockets>=13,<17; python_version < '3.11'",
     "websockets>=13; python_version >= '3.11'",
 ]

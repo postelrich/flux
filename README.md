@@ -5,6 +5,12 @@ dependencies on Pydantic model fields with `typing.Annotated`, and Flux runs
 registered downstream functions when their required inputs are available.
 Registration rejects dependency cycles, so the calculation graph remains a DAG.
 
+Reference fields directly on model classes: `Annotated[float, Price.value]`.
+`Price.value` is a dependency reference, while `price.value` on an instance is
+the actual value. The older `Price.f.value` syntax remains supported, including
+as a fallback for fields whose names collide with existing class attributes.
+Use `Annotated` to preserve the parameter's type for editors and type checkers.
+
 ## Example
 
 ```python
@@ -25,7 +31,7 @@ flux = Flux()
 
 
 @flux.register
-def bar(y: Annotated[int, Result.f.y]) -> Incremented:
+def bar(y: Annotated[int, Result.y]) -> Incremented:
     return Incremented(value=y + 1)
 
 
@@ -62,7 +68,7 @@ flux = AsyncFlux()
 
 
 @flux.register
-async def bar(y: Annotated[int, Result.f.y]) -> Incremented:
+async def bar(y: Annotated[int, Result.y]) -> Incremented:
     await asyncio.sleep(0)
     return Incremented(value=y + 1)
 
@@ -74,6 +80,56 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+## NumPy / Numba Batch Example
+
+Run a portfolio batch through two registered functions: NumPy calculates each
+position's P&L, then a Numba-compiled kernel totals the gains and losses.
+
+```bash
+python -m pip install -e '.[examples]'
+python examples/batch_numpy_numba.py
+```
+
+The example produces position P&Ls of `[100., -25., -40.]` and a total P&L of
+`35.0`. One update contains the entire batch as aligned, one-dimensional
+`float64` arrays; Flux does not automatically batch separate row updates.
+Portfolio IDs isolate cached batches. Submit a new batch through
+`process_update` to recalculate; in-place array changes do not trigger Flux.
+Numba compiles its numerical kernel on the first call, adding startup latency.
+
+## Streaming NumPy / Numba Example
+
+The more involved streaming example simulates individual quotes for four symbols
+and values two portfolios, including short positions:
+
+```bash
+python -m pip install -e '.[examples]'
+python examples/streaming_numpy_numba.py --ticks 40 --batch-size 5 --interval 0.1
+```
+
+Every five ticks, an application-side batcher emits a fresh price snapshot for
+each portfolio. Three registered functions form a chain:
+
+1. NumPy computes position P&Ls and signed exposures.
+2. A Numba kernel computes total P&L, gross/net exposure, and concentration.
+3. A limit check emits an `OK` or `ALERT` status for each portfolio snapshot.
+
+The illustrative limits flag a loss above 50 or a single position above 60% of
+gross exposure. The long-short portfolio starts above the concentration limit,
+so both statuses appear without waiting for a large price move.
+
+The feed is deterministic with `--seed 7`, requires no network, and flushes a
+final partial batch. Latest prices start from the simulated opening prices;
+repeated quotes within a batch replace the previous price. This is a count-based
+batch of latest values, not an event history or time window. Array columns follow
+one fixed symbol order and snapshots own their arrays. Storage stays bounded by
+the four symbols and two portfolios.
+
+`AsyncFlux` processes snapshots sequentially, letting the consumer pace this
+simulated feed. CPU calculations run inline, with the Numba kernel warmed before
+streaming starts. A live feed would need its own buffering/backpressure policy.
+Use `--interval 0` for a quick run.
+
 ## Streaming Joins
 
 Use `join(...)` with an anchor model when a function needs to combine streams
@@ -83,14 +139,14 @@ option quote and join to the latest underlying quote:
 ```python
 @flux.register(anchor=OptionQuote)
 def calculate_greeks(
-    option_symbol: Annotated[str, OptionQuote.f.option_symbol],
-    option_price: Annotated[Decimal, OptionQuote.f.price],
+    option_symbol: Annotated[str, OptionQuote.option_symbol],
+    option_price: Annotated[Decimal, OptionQuote.price],
     underlying_price: Annotated[
         Decimal,
         join(
-            UnderlyingQuote.f.price,
-            left=OptionQuote.f.underlying_symbol,
-            right=UnderlyingQuote.f.symbol,
+            UnderlyingQuote.price,
+            left=OptionQuote.underlying_symbol,
+            right=UnderlyingQuote.symbol,
         ),
     ],
 ) -> Greeks:
