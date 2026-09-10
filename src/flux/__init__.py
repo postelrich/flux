@@ -8,9 +8,11 @@ from flux.references import (
     GroupedFieldRef,
     GroupKeyRef,
     JoinedFieldRef,
+    WindowedFieldRef,
     group_by,
     group_key,
     join,
+    window,
 )
 
 __all__ = [
@@ -22,7 +24,9 @@ __all__ = [
     "GroupedFieldRef",
     "GroupKeyRef",
     "JoinedFieldRef",
+    "WindowedFieldRef",
     "group_by",
     "group_key",
     "join",
+    "window",
 ]

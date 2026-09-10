@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
@@ -131,3 +132,54 @@ def group_key(by: FieldRef) -> GroupKeyRef:
     if not isinstance(by, FieldRef):
         raise TypeError("group_key requires a field reference")
     return GroupKeyRef(by=by)
+
+
+@dataclass(frozen=True)
+class WindowedFieldRef:
+    """Collect a field from a rolling count or event-time window."""
+
+    source: FieldRef
+    by: FieldRef
+    size: int | None = None
+    order_by: FieldRef | None = None
+    duration: timedelta | None = None
+
+    def __post_init__(self) -> None:
+        refs = [self.source, self.by]
+        if self.order_by is not None:
+            refs.append(self.order_by)
+        if not all(isinstance(ref, FieldRef) for ref in refs):
+            raise TypeError("window arguments must be field references")
+        if any(ref.model_type is not self.source.model_type for ref in refs):
+            raise TypeError("window fields must belong to the same model")
+        if (self.size is None) == (self.duration is None):
+            raise ValueError("window requires exactly one of size or duration")
+        if self.size is not None:
+            if type(self.size) is not int or self.size < 1:
+                raise ValueError("window size must be a positive integer")
+            if self.order_by is not None:
+                raise ValueError("count windows use arrival order, without order_by")
+        else:
+            if not isinstance(self.duration, timedelta) or self.duration <= timedelta(
+                0
+            ):
+                raise ValueError("window duration must be a positive timedelta")
+            if self.order_by is None:
+                raise ValueError("time windows require order_by")
+
+
+def window(
+    source: FieldRef,
+    *,
+    by: FieldRef,
+    size: int | None = None,
+    order_by: FieldRef | None = None,
+    duration: timedelta | None = None,
+) -> WindowedFieldRef:
+    """Collect the last ``size`` arrivals or events in a rolling ``duration``.
+
+    Time windows require timezone-aware datetimes in ``order_by`` and include
+    events in (watermark - duration, watermark]. Every update is a new event,
+    even when it replaces a row with the same cache key.
+    """
+    return WindowedFieldRef(source, by, size, order_by, duration)

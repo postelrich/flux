@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from inspect import isawaitable
 
 from pydantic import BaseModel
@@ -9,6 +10,7 @@ from pydantic import BaseModel
 from flux._cache import CacheKey, _Change
 from flux._core import CycleError as CycleError
 from flux._core import _FluxBase
+from flux._windows import _utc
 from flux.references import FieldRef as FieldRef
 from flux.references import FluxModel as FluxModel
 from flux.references import JoinedFieldRef as JoinedFieldRef
@@ -32,9 +34,19 @@ class Flux(_FluxBase):
         """
         return self._run(self._remove(model_type, cache_key))
 
-    def _run(self, change: _Change | None) -> list[BaseModel]:
+    def advance_time(self, watermark: datetime) -> list[BaseModel]:
+        """Expire time windows at an aware datetime and recalculate affected groups.
+
+        The watermark must not precede any time window's current watermark.
+        Count windows and the latest-row cache are unchanged.
+        """
+        return self._run(None, _utc(watermark))
+
+    def _run(
+        self, change: _Change | None, watermark: datetime | None = None
+    ) -> list[BaseModel]:
         results = []
-        calls = self._propagate(change)
+        calls = self._propagate(change, watermark)
         try:
             call = next(calls, None)
             while call is not None:
@@ -71,9 +83,15 @@ class AsyncFlux(_FluxBase):
         """Remove a row and await recalculation; see :meth:`Flux.remove`."""
         return await self._run(self._remove(model_type, cache_key))
 
-    async def _run(self, change: _Change | None) -> list[BaseModel]:
+    async def advance_time(self, watermark: datetime) -> list[BaseModel]:
+        """Expire time windows; see :meth:`Flux.advance_time`."""
+        return await self._run(None, _utc(watermark))
+
+    async def _run(
+        self, change: _Change | None, watermark: datetime | None = None
+    ) -> list[BaseModel]:
         results = []
-        calls = self._propagate(change)
+        calls = self._propagate(change, watermark)
         try:
             call = next(calls, None)
             while call is not None:

@@ -215,6 +215,91 @@ place. Removal recalculates groups but does not automatically retract scalar or
 join outputs whose inputs become unavailable; remove such derived rows explicitly
 when needed. Empty-group result models remain cached until explicitly removed.
 
+## Rolling Windows
+
+`window(...)` supplies a list of retained event values to any registered
+calculation. For example, a rolling five-minute high:
+
+```python
+from datetime import timedelta
+from flux import group_key, window
+
+@flux.register
+def rolling_high(
+    symbol: Annotated[str, group_key(Trade.symbol)],
+    prices: Annotated[
+        list[float],
+        window(Trade.price, by=Trade.symbol, order_by=Trade.timestamp,
+               duration=timedelta(minutes=5)),
+    ],
+) -> RollingHigh:
+    return RollingHigh(symbol=symbol, price=max(prices, default=None))
+```
+
+Here `RollingHigh.price` must allow `None` for empty windows. For the last 100
+arrivals per symbol instead, use `window(Trade.price, by=Trade.symbol, size=100)`.
+Count windows use arrival order and do not accept `order_by`. Specify exactly
+one of a positive integer `size` or a positive `timedelta` `duration`.
+
+Run the complete rolling-high/VWAP example:
+
+```bash
+python examples/windows.py
+```
+
+Multiple window columns in one function must use the same source model, grouping
+field, and window specification. Lists stay aligned; time windows sort by event
+timestamp, with arrival order breaking ties. `group_key(...)` is optional.
+Functions may use ordinary Python, NumPy, or Numba after converting the lists.
+Window inputs cannot be mixed with scalar, join, or `group_by` inputs in the same
+function. Upstream functions can produce the event models they need. Register
+window functions before feeding their source rows.
+
+### Event and clock semantics
+
+Each `process_update` is a new event for window purposes, including repeated
+updates with the same cache key. Windows do not deduplicate event IDs or interpret
+updates as corrections. Older events retain their original group when a newer
+event with the same cache key belongs to a different group. Removing a cached row
+with `remove(Model, key)` also removes **all retained events with that cache key**
+from its windows. Evicted events are not restored to fill a window after removal.
+
+Time windows require timezone-aware `datetime` values. Each window specification
+has a watermark shared across its groups: the highest timestamp it has observed,
+or the latest explicit time advancement. Its active interval is
+`(watermark - duration, watermark]`; the lower boundary is excluded. An incoming
+event can advance the watermark and expire events in other groups. Late events
+inside the interval are accepted; older ones are ignored by that window, while
+the ordinary latest-row cache still processes the update normally.
+
+Call `flux.advance_time(aware_datetime)` during quiet periods to expire all time
+windows. The time must not precede any window's current watermark. No wall-clock
+timer runs automatically. Advancing time leaves count windows and latest-row
+caches unchanged. Empty windows emit empty lists once when their last events
+leave, allowing the function to publish an empty result. Repeated advancement
+without membership changes emits nothing. Calculations run after affected
+upstream rows have been processed, and their result models propagate normally.
+
+`AsyncFlux` supports the same annotations and async functions; await
+`process_update`, `remove`, and `advance_time`. Calls on one engine should be
+serialized. This initial API provides rolling windows, not tumbling/session
+windows, watermarks with a separate lateness allowance, or historical revisions.
+
+### Memory
+
+Window histories are separate from the latest-row cache. Matching window
+specifications share storage across columns and functions, retaining deep copies
+of only the requested field values plus event metadata. Different specifications
+retain independent histories. Returned lists are also copied so functions cannot
+mutate retained history.
+
+Count history is bounded by `size` per active group; time history depends on the
+event rate within `duration`. Expired history and empty history groups are freed.
+Latest-row caches and result models keep their existing retention behavior. For
+a window-only stream, `cache_key=lambda model: model.symbol` keeps one latest row
+per symbol while windows retain its events. Using a unique cache key per event
+will still grow the ordinary cache until those rows are explicitly removed.
+
 ## Development
 
 Run the live Coinbase ticker example with:

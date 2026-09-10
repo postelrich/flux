@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
+from datetime import datetime
 from inspect import Parameter, Signature, signature
 from typing import Annotated, Any, TypeVar, get_args, get_origin, get_type_hints
 
@@ -18,7 +19,14 @@ from flux._cache import (
     _Change,
     _field_refs_for_model_type,
 )
-from flux.references import FieldRef, GroupedFieldRef, GroupKeyRef, JoinedFieldRef
+from flux._windows import _Windows, _WindowSpec
+from flux.references import (
+    FieldRef,
+    GroupedFieldRef,
+    GroupKeyRef,
+    JoinedFieldRef,
+    WindowedFieldRef,
+)
 
 _FuncT = TypeVar("_FuncT", bound=Callable[..., Any])
 _MISSING = object()
@@ -31,7 +39,7 @@ class CycleError(ValueError):
 @dataclass(frozen=True)
 class _Input:
     name: str
-    ref: FieldRef | JoinedFieldRef | GroupedFieldRef | GroupKeyRef
+    ref: FieldRef | JoinedFieldRef | GroupedFieldRef | GroupKeyRef | WindowedFieldRef
 
 
 @dataclass(frozen=True)
@@ -41,6 +49,7 @@ class _Node:
     return_type: type[BaseModel]
     anchor: type[BaseModel] | None
     group: FieldRef | None
+    window: _WindowSpec | None = None
 
 
 class _FluxBase(_Cache):
@@ -56,6 +65,12 @@ class _FluxBase(_Cache):
         self.adj: defaultdict[FieldRef, list[_Node]] = defaultdict(list)
         self.graph = nx.DiGraph()
         super().__init__(cache_key)
+        self._windows = _Windows()
+        self._window_nodes: defaultdict[_WindowSpec, list[_Node]] = defaultdict(list)
+
+    def _store(self, model: BaseModel) -> _Change:
+        self._windows.validate(model)
+        return super()._store(model)
 
     def register(
         self,
@@ -89,6 +104,10 @@ class _FluxBase(_Cache):
             func, hints.get("return", sig.return_annotation)
         )
         group = self._group_for(inputs, anchor)
+        windows = [i.ref for i in inputs if isinstance(i.ref, WindowedFieldRef)]
+        spec = _WindowSpec.from_ref(windows[0]) if windows else None
+        if windows and self.model_cache.get(group.model_type):
+            raise ValueError("register window functions before processing source rows")
         if group is None:
             anchor = self._anchor_for(func, inputs, anchor)
         node = _Node(
@@ -97,6 +116,7 @@ class _FluxBase(_Cache):
             return_type=return_type,
             anchor=anchor,
             group=group,
+            window=spec,
         )
         edges = _dependency_edges_for(node)
 
@@ -106,6 +126,10 @@ class _FluxBase(_Cache):
             for model in self.model_cache[group.model_type].values():
                 self._validate_group_value(model, group)
             self._group_fields.add(group)
+
+        if windows:
+            self._windows.register(windows)
+            self._window_nodes[spec].append(node)
 
         for field_ref in _trigger_fields_for(node):
             self.adj[field_ref].append(node)
@@ -117,21 +141,32 @@ class _FluxBase(_Cache):
     def _group_for(
         inputs: tuple[_Input, ...], anchor: type[BaseModel] | None
     ) -> FieldRef | None:
-        grouped = [i.ref for i in inputs if isinstance(i.ref, GroupedFieldRef)]
+        grouped = [
+            i.ref
+            for i in inputs
+            if isinstance(i.ref, GroupedFieldRef | WindowedFieldRef)
+        ]
         keys = [i.ref for i in inputs if isinstance(i.ref, GroupKeyRef)]
         if not grouped and not keys:
             return None
         if not grouped:
-            raise TypeError("group_key requires at least one group_by input")
+            raise TypeError("group_key requires at least one group_by or window input")
         if anchor is not None or any(
-            not isinstance(i.ref, GroupedFieldRef | GroupKeyRef) for i in inputs
+            not isinstance(i.ref, GroupedFieldRef | WindowedFieldRef | GroupKeyRef)
+            for i in inputs
         ):
             raise TypeError(
-                "group_by functions cannot mix scalar inputs, joins, or anchors"
+                "group_by/window functions cannot mix scalar inputs, joins, or anchors"
             )
         groups = {ref.by for ref in [*grouped, *keys]}
         if len(groups) != 1:
             raise TypeError("all grouped inputs must use the same by field")
+        windows = [ref for ref in grouped if isinstance(ref, WindowedFieldRef)]
+        if windows and (
+            len(windows) != len(grouped)
+            or len({_WindowSpec.from_ref(ref) for ref in windows}) != 1
+        ):
+            raise TypeError("all window inputs must use the same window specification")
         return grouped[0].by
 
     @staticmethod
@@ -151,7 +186,7 @@ class _FluxBase(_Cache):
             raise TypeError(
                 f"{func.__name__}.{param.name} must be annotated as "
                 "Annotated[<field type>, SomeModel.some_field], join(...), "
-                "group_by(...), or group_key(...)"
+                "group_by(...), window(...), or group_key(...)"
             )
         return _Input(name=param.name, ref=field_ref)
 
@@ -183,6 +218,8 @@ class _FluxBase(_Cache):
         }
 
     def _resolve_input(self, cache_key: CacheKey, input_: _Input) -> Any:
+        if isinstance(input_.ref, WindowedFieldRef):
+            return self._windows.values(input_.ref, cache_key)
         if isinstance(input_.ref, GroupKeyRef):
             return cache_key
         if isinstance(input_.ref, GroupedFieldRef):
@@ -301,7 +338,7 @@ class _FluxBase(_Cache):
         return result
 
     def _propagate(
-        self, change: _Change | None
+        self, change: _Change | None, watermark: datetime | None = None
     ) -> Generator[tuple[_Node, dict[str, Any]], BaseModel, None]:
         """Yield ready calls in dependency order and accept their result models.
 
@@ -311,17 +348,28 @@ class _FluxBase(_Cache):
         pending: dict[_Node, set[CacheKey]] = {}
         order = {ref: i for i, ref in enumerate(nx.topological_sort(self.graph))}
 
+        def schedule_windows(affected) -> None:
+            for spec, keys in affected.items():
+                if keys:
+                    for node in self._window_nodes[spec]:
+                        pending.setdefault(node, set()).update(keys)
+
         def schedule(change: _Change) -> None:
+            schedule_windows(self._windows.update(change))
             nodes = {
                 node
                 for ref in _field_refs_for_model_type(change.model_type)
                 for node in self.adj.get(ref, ())
             }
             for node in nodes:
+                if node.window is not None:
+                    continue
                 pending.setdefault(node, set()).update(
                     self._candidate_cache_keys(node, change)
                 )
 
+        if watermark is not None:
+            schedule_windows(self._windows.advance(watermark))
         if change is not None:
             schedule(change)
         while pending:
@@ -382,8 +430,13 @@ def _dependency_fields_for(node: _Node) -> set[FieldRef]:
         if isinstance(input_.ref, FieldRef):
             field_refs.add(input_.ref)
             continue
-        if isinstance(input_.ref, GroupedFieldRef):
+        if isinstance(input_.ref, GroupedFieldRef | WindowedFieldRef):
             field_refs.update((input_.ref.source, input_.ref.by))
+            if (
+                isinstance(input_.ref, WindowedFieldRef)
+                and input_.ref.order_by is not None
+            ):
+                field_refs.add(input_.ref.order_by)
             continue
         if isinstance(input_.ref, GroupKeyRef):
             field_refs.add(input_.ref.by)
@@ -406,16 +459,24 @@ def _format_cycle(cycle: list[tuple[FieldRef, FieldRef]]) -> str:
 
 def _field_ref_from_annotation(
     annotation: Any,
-) -> FieldRef | JoinedFieldRef | GroupedFieldRef | GroupKeyRef | None:
+) -> (
+    FieldRef | JoinedFieldRef | GroupedFieldRef | GroupKeyRef | WindowedFieldRef | None
+):
     if isinstance(
-        annotation, FieldRef | JoinedFieldRef | GroupedFieldRef | GroupKeyRef
+        annotation,
+        FieldRef | JoinedFieldRef | GroupedFieldRef | GroupKeyRef | WindowedFieldRef,
     ):
         return annotation
 
     if get_origin(annotation) is Annotated:
         for metadata in get_args(annotation)[1:]:
             if isinstance(
-                metadata, FieldRef | JoinedFieldRef | GroupedFieldRef | GroupKeyRef
+                metadata,
+                FieldRef
+                | JoinedFieldRef
+                | GroupedFieldRef
+                | GroupKeyRef
+                | WindowedFieldRef,
             ):
                 return metadata
 
