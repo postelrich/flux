@@ -157,6 +157,64 @@ When an `OptionQuote` updates, Flux recalculates that option. When an
 `UnderlyingQuote` updates, Flux recalculates every cached option whose
 `underlying_symbol` matches the underlying quote's `symbol`.
 
+## Grouped Calculations
+
+Use `group_by` to collect field values from the latest cached rows in a group,
+and `group_key` to identify that group in the result:
+
+```python
+from flux import group_by, group_key
+
+@flux.register
+def account_total(
+    account_id: Annotated[str, group_key(Position.account_id)],
+    values: Annotated[
+        list[float], group_by(Position.market_value, by=Position.account_id)
+    ],
+) -> AccountTotal:
+    return AccountTotal(account_id=account_id, value=sum(values))
+```
+
+Configure `cache_key` to return a unique, stable position ID for each `Position`
+and the account ID for each `AccountTotal`. Row identity and grouping are
+separate: keying positions by account would overwrite other positions in that
+account. Output models still use the configured `cache_key` function.
+
+Run a complete example with multiple grouped columns, row replacements, a move
+between accounts, and removal:
+
+```bash
+python examples/group_by.py
+```
+
+Grouped inputs are lists in row-insertion order, aligned across columns using
+the same `by` field. Replacing a row preserves its order; removing and reinserting
+it places it last. Convert lists with `np.asarray(values, dtype=np.float64)` to
+feed NumPy/Numba calculations. The function receives fresh lists, but mutable
+field values inside those lists are not deep-copied.
+
+An update recalculates its affected group; moving a row recalculates both the old
+and new groups. Call `flux.remove(Position, position_id)` to remove a member.
+When the last member leaves, the function runs with empty lists and the old group
+key, so it can emit a zero total. Removing an absent row returns `[]`. With
+`AsyncFlux`, await both `process_update(...)` and `remove(...)`; grouped functions
+may themselves be async.
+
+All grouped parameters in a function must use one `by` field from one source
+model; `group_key` is optional. Group keys must be hashable (`None` is supported).
+Grouped parameters cannot be mixed with scalar parameters, joins, or an anchor
+in the same function. Instead, calculate per-row values with a join, then group
+those results in a downstream function. The scheduler waits for all upstream
+rows affected by an update before running the aggregate. Independent groups
+have no guaranteed execution order.
+
+Grouping uses current cached rows, not historical events or time windows.
+Register functions before processing updates; registration alone does not emit
+aggregates. Submit replacement models rather than mutating cached objects in
+place. Removal recalculates groups but does not automatically retract scalar or
+join outputs whose inputs become unavailable; remove such derived rows explicitly
+when needed. Empty-group result models remain cached until explicitly removed.
+
 ## Development
 
 Run the live Coinbase ticker example with:

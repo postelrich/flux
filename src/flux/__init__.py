@@ -1,12 +1,15 @@
 """Public API for the Flux dependency-driven calculation engine."""
 
-from flux.engine import (
-    AsyncFlux,
-    CycleError,
+from flux._core import CycleError
+from flux.engine import AsyncFlux, Flux
+from flux.references import (
     FieldRef,
-    Flux,
     FluxModel,
+    GroupedFieldRef,
+    GroupKeyRef,
     JoinedFieldRef,
+    group_by,
+    group_key,
     join,
 )
 
@@ -16,6 +19,10 @@ __all__ = [
     "FieldRef",
     "Flux",
     "FluxModel",
+    "GroupedFieldRef",
+    "GroupKeyRef",
     "JoinedFieldRef",
+    "group_by",
+    "group_key",
     "join",
 ]
